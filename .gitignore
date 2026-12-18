@@ -1,0 +1,11 @@
+# settings of this computer
+config/
+__pycache__/
+*.pyc
+# image data and results never belong here
+*.mrc
+*.tif
+*.tiff
+*.zarr/
+# one-off study with paths of this computer
+tests/curtain_study.py

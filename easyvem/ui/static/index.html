@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="author" content="Evan Krystofiak">
+<meta name="copyright" content="Copyright © 2026 Evan Krystofiak">
+<title>EasyVEM</title>
+<link rel="icon" type="image/svg+xml" href="easyvem.svg">
+<link rel="stylesheet" href="easyvem.css">
+</head>
+<body>
+<div id="app">
+  <header id="topBar">
+    <span class="barLabel">Folder:</span>
+    <button id="fileField" class="field" title="Choose a folder (Ctrl+O)">No folder open</button>
+    <button id="btnOpen" title="Open a folder that holds volumes (Ctrl+O)">Open folder…</button>
+    <div class="menuWrap">
+      <button id="btnResults" aria-haspopup="true" aria-expanded="false" disabled>Results ▾</button>
+      <div id="resultsMenu" class="menu">
+        <button data-action="folder">Open results folder</button>
+        <a data-action="report" target="_blank" rel="noopener">Open alignment report</a>
+        <a data-action="csv">Save motion table (.csv)</a>
+      </div>
+    </div>
+    <button id="btnAlign" class="primary bigAction" disabled>Align…</button>
+  </header>
+
+  <nav id="navBar">
+    <div class="brand">
+      <div class="name"><img src="easyvem.svg" alt="" class="logo">EasyVEM</div>
+      <div class="sub">Volume EM alignment</div>
+    </div>
+    <div id="navButtons"></div>
+    <section id="filesCard" class="card">
+      <div class="filesHead"><h3>Volumes</h3></div>
+      <div id="filesCount" class="dim small">none open</div>
+      <div id="filesList"></div>
+    </section>
+  </nav>
+
+  <main id="page" tabindex="-1"></main>
+
+  <footer id="statusBar"><span id="statusLeft" role="status">Starting…</span><span id="statusRight"></span></footer>
+</div>
+<div id="tip"></div>
+<script src="core.js"></script>
+<script src="viewer.js"></script>
+<script src="strip.js"></script>
+<script src="pages.js"></script>
+<script src="viewpage.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
