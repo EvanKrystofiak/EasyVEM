@@ -25,10 +25,10 @@
         return;
       }
       if (dead) return;
-      const marks = (x) => [x.src, x.out, x.rep, x.den, x.sha].map((f) => (f ? f.stamp : '')).join('/');
+      const marks = (x) => [x.src, x.out, x.rep, x.den, x.sha, x.eve].map((f) => (f ? f.stamp : '')).join('/');
       if (view && marks(view.im) !== marks(im)) close();
       if (view) { view.im = im; view.draw(); } else start(im);
-      const files = [im.sha, im.den, im.out, im.rep, im.src].filter(Boolean), bad = files.find((x) => x.error), part = files.reduce((a, x) => a + x.loaded, 0) / files.length;
+      const files = [im.eve, im.sha, im.den, im.out, im.rep, im.src].filter(Boolean), bad = files.find((x) => x.error), part = files.reduce((a, x) => a + x.loaded, 0) / files.length;
       say(bad ? 'Loading stopped: ' + bad.error : part < 1 ? `Loading side views, ${Math.floor(100 * part)}%` : '');
       if (!bad && part < 1) timer = setTimeout(poll, 600);
     }
@@ -51,7 +51,7 @@
 
     function controls(im) {
       const v = view.v, change = (c) => { view.set(c); sync(); };
-      const show = E.segs([im.sha && ['sha', 'Sharpened', 'Switch with S'], im.den && ['den', 'Denoised', 'Switch with S'], im.rep && ['rep', 'Repaired', 'Double slices taken apart. Switch with S'], im.out && ['out', 'Aligned', 'Switch with S'], ['src', 'Source', im.out ? 'Switch with S' : null], im.out && ['both', 'Both', 'Side by side with the source']], v.show, (k) => change({ show: k }), 'Volume');
+      const show = E.segs([im.eve && ['eve', 'Evened', 'Without curtains and charging. Switch with S'], im.sha && ['sha', 'Sharpened', 'Switch with S'], im.den && ['den', 'Denoised', 'Switch with S'], im.rep && ['rep', 'Repaired', 'Double slices taken apart. Switch with S'], im.out && ['out', 'Aligned', 'Switch with S'], ['src', 'Source', im.out ? 'Switch with S' : null], im.out && ['both', 'Both', 'Side by side with the source']], v.show, (k) => change({ show: k }), 'Volume');
       const lay = E.segs([['all', 'All'], ['z', 'XY'], ['y', 'XZ'], ['x', 'YZ']], v.layout, (k) => change({ layout: k }), 'Views');
       const range = (k, name) => el('input', { type: 'range', min: 0, max: 255, value: v[k], 'aria-label': name, title: name, oninput: (e) => { const x = +e.target.value; change(k === 'lo' ? { lo: Math.min(x, view.v.hi - 1) } : { hi: Math.max(x, view.v.lo + 1) }); } });
       const lo = range('lo', 'Black point'), hi = range('hi', 'White point');

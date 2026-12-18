@@ -11,17 +11,18 @@ import threading
 import time
 
 from .. import STAGING
-from .. import CLEANING, REPAIRING, SHARPENING
+from .. import CLEANING, EVENING, REPAIRING, SHARPENING
 
 # Seconds each stage took on a volume of 1610 x 912 x 1105 voxels; only their ratio matters for the progress bar.
-STAGES = [("check", "Check the slices", 30), ("filter", "Prepare the images", 15), ("measure", "Find the motion", 430),
-          ("validate", "Test it on separate halves", 530), ("write", "Write the aligned volume", 45)]
+STAGES = [("check", "Check the slices", 30), ("face", "Find the cut face", 25), ("filter", "Prepare the images", 15), ("measure", "Find the motion", 430),
+          ("validate", "Test it on separate halves", 530), ("reference", "Follow the trench walls", 250), ("write", "Write the aligned volume", 45)]
 REPAIR = [("screen", "Look for double slices", 90), ("repair", "Take them apart", 80), ("write", "Write the repaired volume", 20)]
 DENOISE = [("load", "Load the volume", 20), ("noise", "Measure the noise", 90), ("learn", "Learn tissue from noise", 1200), ("write", "Write the denoised volume", 500)]
 SHARPEN = [("measure", "Measure the blur by direction", 40), ("load", "Load the volume", 20), ("write", "Write the sharpened volume", 500)]
+EVEN = [("measure", "Measure curtains and brightness", 60), ("write", "Write the evened volume", 700)]
 KINDS = dict(align=(STAGING, STAGES, "alignment", "aligning"), repair=(REPAIRING, REPAIR, "repair", "repairing"), denoise=(CLEANING, DENOISE, "noise reduction", "denoising"),
-             sharpen=(SHARPENING, SHARPEN, "sharpening", "sharpening"))
-MODULES = dict(repair="easyvem.repair", denoise="easyvem.clean", sharpen="easyvem.sharpen")
+             sharpen=(SHARPENING, SHARPEN, "sharpening", "sharpening"), even=(EVENING, EVEN, "removal of curtains and charging", "evening out"))
+MODULES = dict(repair="easyvem.repair", denoise="easyvem.clean", sharpen="easyvem.sharpen", even="easyvem.even")
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
@@ -47,6 +48,8 @@ class Job:
         o = self.options
         if self.kind != "align":
             c = [python_exe(), "-m", MODULES[self.kind], os.path.join(self.output, self.name), "--progress", "--workers", str(o["workers"])]
+            if self.kind == "even":
+                c += ["--curtains", o.get("curtains", "auto"), "--brightness", o.get("brightness", "keep")]
             return c + (["--device", o["device"]] if self.kind != "repair" else [])
         c = [python_exe(), "-m", "easyvem", self.source, "-o", self.output, "--progress", "--format", *o["formats"],
              "--trend", o["trend"], "--device", o["device"], "--workers", str(o["workers"])]

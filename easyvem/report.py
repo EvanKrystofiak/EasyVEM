@@ -165,7 +165,7 @@ def flags(vol, found, res, agree):
     if len(weak):
         f.append(f"The two halves of the frames disagree by more than usual at slices {runs(weak)}. Check these by eye.")
     big = np.abs(res.correction).max(1)
-    if big.max() > 10:
+    if big.max() > 10 and res.face is None:                 # around a cut face the edge of the frame is no part of the volume
         f.append(f"Corrections above 10 px at slices {runs(np.flatnonzero(big > 10))}. The edge of the frame is empty there.")
     return f
 

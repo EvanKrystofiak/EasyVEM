@@ -41,6 +41,16 @@ def gray_range(vol):
     return (float(black - room), float(white + room)), (float(low), float(high if high > low else low + 1))
 
 
+def matched(vol, limits, contrast):
+    """Limits for a volume whose brightness was changed, under which its own good first contrast falls on the 8-bit values
+    that ``contrast`` has under ``limits``: both volumes then look right at one setting of the contrast."""
+    low, high = gray_range(vol)[1]
+    (l0, l1), (a, b) = limits, contrast
+    scale = (b - a) / (l1 - l0) / (high - low)
+    lo = low - (a - l0) / (l1 - l0) / scale
+    return lo, lo + 1 / scale
+
+
 class Plane8:
     """Turns stored gray values into 1 to 255; 0 is kept for "not imaged"."""
 
@@ -124,7 +134,7 @@ class Loaded(Planes):
         return (self.data[:, j] if axis == "y" else self.data[:, :, j]), b
 
     def info(self):
-        return dict(stamp=self.stamp, loaded=self.done / len(self.data), bin=self.bin, error=self.error)
+        return dict(stamp=self.stamp, loaded=self.done / len(self.data), bin=self.bin, error=self.error, limits=self.limits)
 
 
 class Patched(Planes):
@@ -154,7 +164,7 @@ class Patched(Planes):
 
     def info(self):
         f = self.base.info()
-        return dict(stamp=self.stamp, bin=f["bin"], error=f["error"] or self.error, loaded=min(f["loaded"], len(self.layers) / max(len(self.need), 1) if self.need else 1))
+        return dict(stamp=self.stamp, bin=f["bin"], error=f["error"] or self.error, limits=f["limits"], loaded=min(f["loaded"], len(self.layers) / max(len(self.need), 1) if self.need else 1))
 
 
 class Viewing:
@@ -163,11 +173,12 @@ class Viewing:
     def __init__(self):
         self.files, self.patch, self.lock = {}, None, threading.Lock()
 
-    def open(self, src, out=None, rep=None, slices=(), den=None, sha=None):
+    def open(self, src, out=None, rep=None, slices=(), den=None, sha=None, eve=None, own=False):
         """{"src": Loaded, "out": Loaded or None, "rep": the aligned volume with ``slices`` repaired, or None, "den": the denoised one,
-        "sha": the sharpened one}; files already open are kept unless they changed."""
+        "sha": the sharpened one, "eve": the one without curtains and charging}; files already open are kept unless they changed.
+        ``own``: the brightness of ``eve`` was changed, so it gets a gray scale of its own."""
         with self.lock:
-            want = {p: stamp(p) for p in (sha, den, out, src) if p}
+            want = {p: stamp(p) for p in (eve, sha, den, out, src) if p}
             for p, f in list(self.files.items()):
                 if want.get(p) != f.stamp:
                     f.stop = True
@@ -178,9 +189,13 @@ class Viewing:
             else:
                 limits = first.limits
             before = None
-            for p in (sha, den, out, src):           # in the order in which they are shown
+            for p in (eve, sha, den, out, src):      # in the order in which they are shown
                 if p and p not in self.files:
-                    self.files[p] = Loaded(p, limits, before)
+                    vol = read(p) if p == eve and own else None
+                    if vol is not None and vol.dtype != np.uint8:
+                        self.files[p] = Loaded(p, matched(vol, limits, first.contrast if first else gray_range(read(src))[1]), before)
+                    else:
+                        self.files[p] = Loaded(p, limits, before)
                 if p:
                     before = self.files[p].ready
             base, p = self.files.get(out), self.patch
@@ -188,7 +203,7 @@ class Viewing:
                 self.patch = None
             elif not p or p.base is not base or p.path != rep or p.stamp != stamp(rep):
                 self.patch = Patched(base, rep, slices)
-            return dict(src=self.files[src], out=base, rep=self.patch, den=self.files.get(den), sha=self.files.get(sha))
+            return dict(src=self.files[src], out=base, rep=self.patch, den=self.files.get(den), sha=self.files.get(sha), eve=self.files.get(eve))
 
     def close(self):
         with self.lock:

@@ -58,12 +58,53 @@ def _z_nm(xml):
         return 0.0
 
 
+def _number(m, key):
+    """A length from a Zeiss header in nm, None if it is not there."""
+    v = (m or {}).get(key)
+    if not v or len(v) < 3 or not isinstance(v[1], (int, float)):
+        return None
+    unit = str(v[2]).strip()
+    scale = dict(pm=1e-3, nm=1.0, mm=1e6).get(unit, 1e3 if unit.endswith("m") and len(unit) == 2 else None)     # the micro sign arrives in several spellings
+    return None if scale is None else float(v[1]) * scale
+
+
+def _zeiss(first, last, n):
+    """What the headers of a Zeiss FIB-SEM run say about its voxels: pixel size, and for a cross-section that the beam followed
+    from slice to slice, the pixel height on the cut face and the slice thickness. (x, y, z) in nm and a note, or None.
+
+    The cut face is parallel to the ion beam, so the electron beam sees it at the angle between the two columns: without tilt
+    correction a pixel covers more of the face along Y. To stay on the face the image is moved after every slice by the slice
+    thickness times the cosine of that angle, and the headers record this move."""
+    px = _number(first, "ap_image_pixel_size")
+    if not px or not 0 < px < 5000:
+        return None
+    y, z, note = px, 0.0, "Zeiss SEM"
+    try:
+        angle = float(first["ap_fib_sem_angle"][1])
+        moved = (_number(last, "ap_beam_offset_y") - _number(first, "ap_beam_offset_y")) / (n - 1)
+    except (KeyError, TypeError, ValueError, IndexError, ZeroDivisionError):
+        return (px, float(y), float(z)), note
+    if 20 < angle < 80 and abs(moved) > 0.5:                 # nm per slice: the beam followed the face
+        z = round(abs(moved) / np.cos(np.radians(angle)), 1)
+        if not first.get("dp_tilt_correction", (0, True))[1]:
+            y = px / np.sin(np.radians(angle))
+        note = f"Zeiss FIB-SEM, cut face seen at {angle:.0f} degrees; slice thickness from the beam tracking"
+    return (px, float(y), float(z)), note
+
+
 def read(path):
+    note = ""
     if os.path.isdir(path):
         names = _files(path)
         with tifffile.TiffFile(os.path.join(path, names[0])) as t:
             p = t.pages[0]
             shape, dtype, px = p.shape, p.dtype, _pixel_nm(p)
+            head = t.sem_metadata if t.is_sem else None
+        if head:
+            with tifffile.TiffFile(os.path.join(path, names[-1])) as t:
+                found = _zeiss(head, t.sem_metadata if t.is_sem else None, len(names))
+            if found:
+                (px, z0), note = (list(found[0][:2]), found[0][2]), found[1]
 
         def get(z):
             a = tifffile.imread(os.path.join(path, names[z]))
@@ -71,7 +112,7 @@ def read(path):
                 raise ValueError(f"{names[z]} has size {a.shape}, the first slice has {shape}")
             return a
 
-        z_nm, n, name = 0.0, len(names), os.path.basename(os.path.normpath(path))
+        z_nm, n, name = (z0 if note else 0.0), len(names), os.path.basename(os.path.normpath(path))
     else:
         tif = tifffile.TiffFile(path)
         p = tif.pages[0]
@@ -96,4 +137,4 @@ def read(path):
         name = re.sub(r"(\.ome)?\.tiff?$", "", os.path.basename(path), flags=re.I)
     if len(shape) != 2:
         raise ValueError(f"Only single-channel images are supported, this has shape {shape}: {path}")
-    return Volume(name, path, (n, *shape), dtype, (*px, z_nm), get, NAME, info=dict(files=names) if names else {})
+    return Volume(name, path, (n, *shape), dtype, (*px, z_nm), get, NAME + (", " + note if note else ""), info=dict(files=names) if names else {})

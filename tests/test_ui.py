@@ -20,7 +20,7 @@ from easyvem import STAGING, render
 from easyvem.motion import LineMotion
 from easyvem.readers import discover, read
 from easyvem.ui.server import App, serve
-from easyvem.ui.volumes import Loaded
+from easyvem.ui.volumes import Loaded, Viewing, gray_range
 
 
 class Stack:
@@ -103,6 +103,36 @@ class Files(unittest.TestCase):
         lo, hi = f.limits
         back = lo + (f.data[:, 5:].astype(float) - 1) * (hi - lo) / 254
         self.assertLess(np.abs(back - a[:, 5:]).max(), 0.51 * (hi - lo) / 254 + 1e-6)
+
+
+    def test_a_volume_whose_brightness_was_evened_gets_a_scale_of_its_own(self):
+        """Charging spreads the gray values of a source far wider than the tissue. Without the clouds the tissue would fill a
+        few of the 255 steps on the source's scale; on its own scale it fills them as the source fills its own."""
+        rng = np.random.default_rng(1)
+        clouds = 30000 + 9000 * gaussian_filter(rng.normal(0, 1, (13, 40, 57)), 4) / gaussian_filter(rng.normal(0, 1, (13, 40, 57)), 4).std()
+        tissue = rng.normal(0, 300, (13, 40, 57))
+        src, eve = (os.path.join(self.dir, f) for f in ("s.mrc", "e.mrc"))
+        render.write_mrc(Stack(np.clip(clouds + tissue, 1, 65535).astype(np.uint16)), src, (8, 8, 8))
+        render.write_mrc(Stack(np.clip(30000 + tissue, 1, 65535).astype(np.uint16)), eve, (8, 8, 8))
+        v = Viewing()
+        try:
+            f = v.open(src, eve=eve, own=True)
+            for k in ("src", "eve"):
+                f[k].ready.wait(20)
+            a, b = f["src"], f["eve"]
+            self.assertNotEqual(a.limits, b.limits)
+            to8 = lambda q, x: (x - q.limits[0]) * 254 / (q.limits[1] - q.limits[0]) + 1
+            want, got = [to8(a, x) for x in a.contrast], [to8(b, x) for x in gray_range(read(eve))[1]]
+            np.testing.assert_allclose(got, want, atol=0.5, err_msg="one setting of the contrast suits both")
+            self.assertGreater(b.data.std(), 10 * np.rint(to8(a, 30000 + tissue)).std(), "and the tissue fills many more gray steps")
+        finally:
+            v.close()
+        v = Viewing()
+        try:
+            same = v.open(src, eve=eve, own=False)
+            self.assertEqual(same["eve"].limits, same["src"].limits, "a volume whose brightness was kept shares the source's scale")
+        finally:
+            v.close()
 
 
 class Server(unittest.TestCase):
@@ -275,6 +305,29 @@ class Server(unittest.TestCase):
         want = np.stack([sha.read(z)[:, 100] for z in range(len(self.a))])
         np.testing.assert_array_equal(self.plane(i, "sha", p3["sha"]["stamp"], "x", 100), want)
         self.assertFalse(np.array_equal(want, np.stack([den.read(z)[:, 100] for z in range(len(self.a))])))
+
+        # curtains and charging: one more job and one more volume, made from the latest one
+        self.assertIsNone(d["even"])
+        self.assertIsNone(p3["eve"])
+        self.assertEqual(self.ask("POST", "/api/even", {"id": i, "curtains": "sideways"})[0], 400)
+        self.assertEqual(self.ask("POST", "/api/even", {"id": i, "brightness": "auto"})[0], 400, "the program cannot tell charging from tissue, and does not offer to")
+        self.assertEqual(self.ask("POST", "/api/even", {"id": i})[0], 200)
+        j = self.wait(i, "failed")                           # this block has neither, and the program says so
+        self.assertIn("No curtains were found", j["error"])
+        self.assertIsNone(self.ask("GET", "/api/volume?id=" + i)[1]["even"])
+        self.assertEqual(self.ask("POST", "/api/even", {"id": i, "curtains": "remove", "brightness": "even"})[0], 200)
+        j = self.wait(i, "done")
+        self.assertEqual((j["kind"], j["percent"]), ("even", 100))
+        _, d = self.ask("GET", "/api/volume?id=" + i)
+        q = d["even"]
+        self.assertEqual((q["source"].split(".")[0], q["old"], len(q["volumes"])), ("block_sharpened", False, 3))
+        self.assertTrue(q["curtains_removed"] and q["brightness_evened"])
+        self.assertTrue(all(f in [o["name"] for o in d["outputs"]] for f in q["volumes"]))
+        p4 = self.planes(i)
+        self.assertEqual(p4["sha"]["stamp"], p3["sha"]["stamp"], "the other volumes stay")
+        eve = read(os.path.join(out, "block", "block_evened.mrc"))
+        want = np.stack([eve.read(z)[:, 100] for z in range(len(self.a))])
+        np.testing.assert_array_equal(self.plane(i, "eve", p4["eve"]["stamp"], "x", 100), want)
         time.sleep(1.1)                                      # file times count whole seconds
         self.ask("POST", "/api/repair", {"id": i})
         self.wait(i, "done")
@@ -290,7 +343,8 @@ class Server(unittest.TestCase):
         self.assertIsNone(self.planes(i)["rep"], "a repair goes with the alignment it was made from")
         self.assertIsNone(self.planes(i)["den"])
         self.assertIsNone(self.planes(i)["sha"])
-        self.assertFalse([f for f in os.listdir(os.path.join(out, "block")) if "repair" in f or "denois" in f or "sharpen" in f])
+        self.assertIsNone(self.planes(i)["eve"])
+        self.assertFalse([f for f in os.listdir(os.path.join(out, "block")) if "repair" in f or "denois" in f or "sharpen" in f or "even" in f])
 
 
 if __name__ == "__main__":

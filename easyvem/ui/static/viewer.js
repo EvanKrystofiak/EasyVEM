@@ -29,7 +29,7 @@
       this.planes = new Map(); this.bytes = 0; this.mouse = null; this.step = 1;
       const mid = this.n.map((n) => Math.floor(n / 2));
       this.v = Object.assign({ layout: 'all', show: null, last: null, main: null, p: mid, c: null, s: 0, cross: true, flip: false, lo: null, hi: null }, view || {});
-      const best = ['sha', 'den', 'rep', 'out', 'src'].filter((k) => im[k]);       // a volume that was made since is shown; one that is gone is not
+      const best = ['eve', 'sha', 'den', 'rep', 'out', 'src'].filter((k) => im[k]);       // a volume that was made since is shown; one that is gone is not
       if (!im.out) this.v.show = 'src';
       for (const [k, i] of [['show', 0], ['main', 0], ['last', 1]]) if (!im[this.v[k]] && !(k === 'show' && this.v.show === 'both')) this.v[k] = best[i] || 'src';
       if (this.v.last === this.v.show) this.v.last = this.v.show === 'src' ? this.v.main : 'src';
@@ -301,7 +301,7 @@
           g.globalAlpha = 1;
         }
         const file = shown ? shown.file : p.file;
-        text(`${d.name}  ${this.im.out ? { src: 'Source', out: 'Aligned', rep: 'Repaired', den: 'Denoised', sha: 'Sharpened' }[file] + '  ' : ''}${p.dir === 'z' ? 'slice' : AXIS[d.d]} ${i}`, b.x + 8 * r, b.y + 8 * r);
+        text(`${d.name}  ${this.im.out ? { src: 'Source', out: 'Aligned', rep: 'Repaired', den: 'Denoised', sha: 'Sharpened', eve: 'Evened' }[file] + '  ' : ''}${p.dir === 'z' ? 'slice' : AXIS[d.d]} ${i}`, b.x + 8 * r, b.y + 8 * r);
         if (!shown) { g.fillStyle = '#9aa3b2'; g.font = `${14 * r}px "Segoe UI", sans-serif`; g.textAlign = 'center'; g.fillText('Loading…', b.x + b.w / 2, b.y + b.h / 2); }
         this.scaleBar(g, b);
         const m = this.mouse;
@@ -319,7 +319,7 @@
         if (!t) continue;
         const x = Math.floor((q[d.h] - part.tx * part.t) / t.per), y = Math.floor((q[d.v] - part.ty * part.t) / t.per);
         if (x < 0 || y < 0 || x >= t.w || y >= t.h) continue;
-        const v = t.data[y * t.w + x], [a, b] = this.im.limits;
+        const v = t.data[y * t.w + x], [a, b] = (this.im[part.file] && this.im[part.file].limits) || this.im.limits;
         gray = v === 0 ? '  not imaged' : `  gray ${this.im.plain ? v : +(a + ((v - 1) * (b - a)) / 254).toPrecision(4)}`;
       }
       return `x ${q[0]}  y ${q[1]}  slice ${q[2]}${gray}  ${Math.round(100 * this.v.s * this.u[0])}%`;

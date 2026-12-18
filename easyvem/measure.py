@@ -34,10 +34,12 @@ def _blur(a, s):
 
 
 class Measurer:
-    def __init__(self, vol, slices, motion, device="auto", sigma=1.5, cache=None, progress=lambda *a: None):
+    def __init__(self, vol, slices, motion, device="auto", sigma=1.5, cache=None, progress=lambda *a: None, mask=None):
+        """``mask``: (slices, any height, any width), True where a slice counts; for frames that show more than the cut face."""
         self.vol, self.slices, self.motion, self.sigma = vol, np.asarray(slices), motion, sigma
         self.dev = pick_device(device)
         _, self.h, self.w = vol.shape
+        self.mask, self._off, self._full = None if mask is None else torch.from_numpy(np.ascontiguousarray(mask)), 0, self.w
         self.n = len(self.slices)
         self.bands = self.h // BAND
         self.lines = (np.arange(self.bands) + 0.5) * BAND - 0.5
@@ -61,6 +63,7 @@ class Measurer:
         mid, gap = self.w // 2, max(8, self.w // 64)
         m.data = self.data[:, :, :mid - gap] if which == 0 else self.data[:, :, mid + gap:]
         m.w = m.data.shape[2]
+        m._off = self._off + (0 if which == 0 else mid + gap)
         m._grid()
         return m
 
@@ -99,6 +102,10 @@ class Measurer:
         g = torch.stack([(self._x + u[:, 0, None, None]) * 2 / (self.w - 1) - 1,
                          (self._y + dy[:, :, None]) * 2 / (self.h - 1) - 1], -1)
         inside = (g.abs() <= 1).all(-1)
+        if self.mask is not None:
+            gm = torch.stack([(self._x + u[:, 0, None, None] + self._off) * 2 / (self._full - 1) - 1, g[..., 1]], -1)
+            m = self.mask[idx[0]:idx[-1] + 1].to(self.dev).float()[:, None]
+            inside = inside & (F.grid_sample(m, gm, mode="bilinear", padding_mode="zeros", align_corners=True)[:, 0] > 0.5)
         return F.grid_sample(a[:, None], g, mode="bicubic", padding_mode="border", align_corners=True)[:, 0], inside
 
     def _pair(self, idx, k, U, coarse=1):
@@ -147,8 +154,13 @@ class Measurer:
         """Whole-frame jumps between neighbors too large for the fine measurement, from phase correlation of
         frames reduced 4 times. A jump counts only if it makes the two frames clearly more alike."""
         U, f = np.zeros((self.n, self.motion.size)), 4
-        small = np.stack([F.avg_pool2d(torch.from_numpy(np.asarray(self.data[i])).to(self.dev).float()[None, None], f)[0, 0].cpu().numpy()
-                          for i in range(self.n)])
+        def one(i):
+            a = torch.from_numpy(np.asarray(self.data[i])).to(self.dev).float()[None, None]
+            if self.mask is not None:
+                m = F.interpolate(self.mask[i].to(self.dev).float()[None, None], size=(self.h, self._full), mode="nearest")
+                a = a * m[..., self._off:self._off + self.w]
+            return F.avg_pool2d(a, f)[0, 0].cpu().numpy()
+        small = np.stack([one(i) for i in range(self.n)])
         h, w = small.shape[1:]
         win = np.outer(np.hanning(h), np.hanning(w)).astype(np.float32)
         step = np.zeros((self.n, 2))

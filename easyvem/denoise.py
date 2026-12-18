@@ -69,8 +69,11 @@ class Source:
     def stack(self, z, boxes=((slice(None), slice(None)),), side=SIDE):
         """(parts, slices, h, w) around slice z, their noise size, and where the middle one was imaged (parts, h, w)."""
         zs = self.zs(z, side)
-        of = {q: self.get(q) for q in set(zs)}
-        a = torch.as_tensor(np.stack([[of[q][b] for q in zs] for b in boxes]), device=self.device)
+        part = getattr(self.get, "part", None)
+        if part is None or len(boxes) == 1:
+            of = {q: self.get(q) for q in set(zs)}
+            part = lambda q, b: of[q][b]
+        a = torch.as_tensor(np.stack([[part(q, b) for q in zs] for b in boxes]), device=self.device)
         mid, empty = a[:, side].clone(), a <= 0
         y = (torch.where(empty, mid[:, None], a) - self.middle) / self.unit
         return y, self.size(y, zs), mid > 0

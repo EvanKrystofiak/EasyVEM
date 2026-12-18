@@ -12,6 +12,7 @@ Start `EasyVEM.exe`. It needs the path of a `pythonw.exe` whose environment has 
 - **Repair double slices** (in the overview): see below. Adds a third volume, Repaired, to the viewer.
 - **Reduce noise** (in the overview): see below. Adds another volume, Denoised, to the viewer.
 - **Sharpen** (in the overview, after noise reduction): see below. Adds another volume, Sharpened, to the viewer.
+- **Curtains and charging** (in the overview): see below. Adds another volume, Evened, to the viewer.
 - **Align**: choose volumes and options; they are aligned one after another.
 - **Viewer**: linked XY, XZ and YZ views of the source and the aligned volume. The strip below shows the correction of every slice and the places worth a look.
 
@@ -54,6 +55,8 @@ It starts from the repaired volume if there is one, and writes `<name>_denoised.
 
 What the result means: the network keeps what this volume contains and smooths what it does not. In both training volumes real detail spans several slices, so a faint line in three slices stays (about 90% at 3 px, all of it from 5 px), while one that is in a single slice only is treated half as noise. In large empty areas, such as bare resin, the network expects nothing; a faint feature there loses more. Detail weaker than the noise is partly lost in any case: nothing can tell it from noise with certainty.
 
+An aligned slice has less of the finest noise than the source, by an amount that depends on how far it was moved between pixels. That loss is computed from the alignment's own shifts and is part of the noise model; fitted blindly, the model misjudged the noise of coarser detail by up to 30% in a volume with large shifts, and the result was grainy.
+
 The method takes detail finer than about 3 px to be noise only, which holds where pixels are much smaller than the resolution. A volume with real detail as fine as single pixels is noticed and refused. Aligning a volume again deletes its denoised files; after a new repair the window says that the denoised volume is older.
 
 ## Sharpness
@@ -73,6 +76,33 @@ It needs the denoised volume and its network, and writes `<name>_sharpened.*` an
 - Slices that are softer than their neighbors were looked for in the denoised volumes: the noise reduction, which sees three slices on either side, has evened them out (1 slice of 1139 and 9 of 1105 were more than 0.3 px² softer, none more than 0.5). Nothing is done about them here.
 
 Aligning a volume again deletes its sharpened files; after a new noise reduction the window says that the sharpened volume is older.
+
+## Stacks that show more than the cut face
+
+A cryo FIB-SEM picture usually shows the cut face and, around it, the trench walls and the sample surface. Seen at an angle, these slide down the picture as the face is milled back, while the face holds still. `easyvem/face.py` finds the face from that: the part that does not slide. This needs nothing from the user, and a stack that shows only the face is treated as before.
+
+- The motion is measured on the face only, and only the face is written; the rest is 0, not imaged.
+- The face holds different tissue in every slice, so it cannot say whether the pictures drift slowly. The walls can: they are fixed to the sample. Fast jitter comes from the face, the slow path from the walls minus their steady slide.
+- Pictures taken before the ion beam reached the face show one surface again and again. They are found (there the face slides with the walls), flagged, and left empty.
+- A folder of TIFFs from a Zeiss Crossbeam gets its voxel size from the files: the pixel size, the tilt of the face (Y pixels are larger by 1 / cos of it), and the slice thickness from how far the face was tracked between the first and the last picture.
+
+## Curtains and charging
+
+Curtains are stripes down the face, left where the ion beam cut unevenly. Charging, in ice above all, lays slow clouds of brightness over the face that have nothing to do with the tissue. `easyvem/even.py` takes both out of the latest volume there is (sharpened, denoised, repaired or aligned). Reduce noise first: stripes and clouds are found far more surely in a volume without noise.
+
+```powershell
+python -m easyvem.even <result folder>
+```
+
+It writes `<name>_evened.*` and `even.json`. About ten minutes per volume on a GPU.
+
+- **Curtains.** The slice is split by width of detail, from 1.5 to 24 px. In each part, what a stripe is at one place is the median over 600 px up and down from it: a curtain is still there, tissue is not. What tissue alone would give is measured the same way along the rows, where there are no curtains, and stripes no stronger than that are left alone. With curtains drawn into clean tissue, this left less error than the usual filter of the image's spectrum (3.3 against 3.9 gray values of 8.8) and took less than half as much from a slice that had none (1.3 against 2.8).
+- **Brightness.** A smooth surface is fitted to each slice (to 500 nm; `--broad NM` changes it) and subtracted, and the volume's typical level is added back. Small strong things such as lipid droplets and vacuoles do not pull the fit along, so they get no halo. The surface is subtracted, not divided out: in the cryo volume the noise did not rise and fall with the clouds, so the clouds add to the signal and do not scale it.
+- **What is lost.** Everything real that is as broad as the clouds goes with them: after this, a large organelle is not darker or brighter than its surroundings as a whole, only at its edges and in its texture. Measure gray values in the volume before this step.
+- **Who decides.** Curtains are removed when straight stripes are at least twice as strong as detail that leans a little (1.2 to 1.4 times in two resin volumes without curtains, 6.6 times in the cryo volume); `--curtains remove|keep` overrules that. Brightness is evened only when asked for, with `--brightness even` or the choice in the window. Nothing measured here told charging from tissue: brightness changed over more than 500 nm by 1.6 and 2.2 times the detail in the two resin volumes and by 2.5 times in the cryo volume, and neither the size of the changes, nor where they lie, nor the noise set them apart.
+- 16-bit volumes whose brightness was evened are shown on a gray scale of their own in the viewer, because the tissue would otherwise fill a few gray steps of the scale that the clouds needed.
+
+Aligning a volume again deletes its evened files; after a new noise reduction the window says that the evened volume is older.
 
 ## Command line
 
@@ -100,6 +130,7 @@ python -m easyvem "D:\Data\volume.mrc" -o "D:\Results"
 | `<name>_repaired.mrc`, `repair.json` | After repairing double slices |
 | `<name>_denoised.mrc`, `denoise.json`, `denoise.pt` | After noise reduction |
 | `<name>_sharpened.mrc`, `sharpen.json` | After sharpening |
+| `<name>_evened.mrc`, `even.json` | After removing curtains and evening out charging |
 | `motion.csv` | Correction of every slice |
 | `result.json` | All numbers, including the solved path and the slow part that was kept |
 
@@ -127,4 +158,6 @@ python tests\test_ui.py
 python tests\test_repair.py
 python tests\test_clean.py
 python tests\test_sharpen.py
+python tests\test_face.py
+python tests\test_even.py
 ```

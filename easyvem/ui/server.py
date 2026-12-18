@@ -177,6 +177,21 @@ class App:
         except (OSError, ValueError, KeyError, StopIteration):
             return None, None
 
+    def evened(self, e):
+        """(numbers of the removal of curtains and charging, path of that volume) or (None, None)."""
+        folder = self.out(e)
+        if not self.result(e)[1]:
+            return None, None
+        try:
+            with open(os.path.join(folder, "even.json"), encoding="utf-8") as fh:
+                r = json.load(fh)
+            p = next(p for p in (os.path.join(folder, e["name"] + k.replace("_aligned", "_evened")) for k in KINDS.values()) if os.path.basename(p) in r["volumes"] and os.path.exists(p))
+            now = self.sharpened(e)[1] or self.cleaned(e)[1] or self.repaired(e)[1] or self.result(e)[1]       # what it would be made from today
+            stage = lambda f: os.path.basename(f)[len(e["name"]):].split(".")[0]                  # _denoised, whatever the file type
+            return dict(r, old=stage(now) != stage(r["source"]) or int(stamp(now)) > int(stamp(p))), p
+        except (OSError, ValueError, KeyError, StopIteration):
+            return None, None
+
     def state(self, q):
         def when(p):
             try:
@@ -185,7 +200,7 @@ class App:
                 return ""
         items = []
         for i, e in list(self.entries.items()):
-            v, (r, img), rep = e["volume"], self.result(e), [p for p in (self.repaired(e)[1], self.cleaned(e)[1], self.sharpened(e)[1]) if p]
+            v, (r, img), rep = e["volume"], self.result(e), [p for p in (self.repaired(e)[1], self.cleaned(e)[1], self.sharpened(e)[1], self.evened(e)[1]) if p]
             items.append(dict(id=i, name=e["name"], error=e["error"], path=e["path"], shape=v.shape if v else None, done=bool(r), viewable=bool(img),
                               stamp=when(img) + "".join(map(when, rep)) if img else when(os.path.join(self.out(e), "result.json")) if r else None,
                               raw=int(v.shape[0] * v.shape[1] * v.shape[2] * v.dtype.itemsize) if v else 0,
@@ -207,19 +222,19 @@ class App:
         if v is None:
             raise UserError(e["error"])
         r, img = self.result(e)
-        fixed, quiet, sharp = self.repaired(e)[0], self.cleaned(e)[0], self.sharpened(e)[0]
+        fixed, quiet, sharp, even = self.repaired(e)[0], self.cleaned(e)[0], self.sharpened(e)[0], self.evened(e)[0]
         d = dict(id=q["id"], name=v.name, path=e["path"], source=v.source, shape=v.shape, voxel_nm=v.voxel_nm, dtype=str(v.dtype.newbyteorder("=")),
-                 output=out, result=None, aligned=os.path.basename(img) if img else None, outputs=[], repair=fixed, denoise=quiet, sharpen=sharp)
+                 output=out, result=None, aligned=os.path.basename(img) if img else None, outputs=[], repair=fixed, denoise=quiet, sharpen=sharp, even=even)
         if r:
             full, slow = r["path"], r["trend_path"]
             y = [[b - c for b, c in zip(p[1:], s[1:])] for p, s in zip(full, slow)]
-            d["result"] = {k: r.get(k) for k in ("left_out", "agreement", "flags", "trend", "places", "checks")}
+            d["result"] = {k: r.get(k) for k in ("left_out", "agreement", "flags", "trend", "places", "checks", "face")}
             d["result"]["shift_x"] = [round(p[0] - s[0], 3) for p, s in zip(full, slow)]
             d["result"]["shift_y"] = [round(sum(v) / len(v), 3) for v in y]
             d["result"]["within"] = [round(max(v) - min(v), 3) for v in y]
-            d["result"]["largest"] = round(max(max(abs(u) for u in v) for v in y), 2)
+            d["result"]["largest"] = round(max(max(max(abs(u) for u in v) for v in y), max(abs(u) for u in d["result"]["shift_x"])), 2)
             d["outputs"] = [dict(name=f, bytes=_size(os.path.join(out, f))) for f in
-                            [v.name + k for k in KINDS.values()] + (fixed["volumes"] if fixed else []) + (quiet["volumes"] if quiet else []) + (sharp["volumes"] if sharp else []) + ["report.html", "motion.csv", "result.json"] if os.path.exists(os.path.join(out, f))]
+                            [v.name + k for k in KINDS.values()] + (fixed["volumes"] if fixed else []) + (quiet["volumes"] if quiet else []) + (sharp["volumes"] if sharp else []) + (even["volumes"] if even else []) + ["report.html", "motion.csv", "result.json"] if os.path.exists(os.path.join(out, f))]
             d["report"] = os.path.exists(os.path.join(out, "report.html"))
         return d
 
@@ -230,7 +245,8 @@ class App:
             raise UserError(e["error"])
         try:
             fixed, rep = self.repaired(e)
-            return self.viewing.open(e["path"], self.result(e)[1], rep, fixed["changed"] if fixed else (), self.cleaned(e)[1], self.sharpened(e)[1])
+            even, eve = self.evened(e)
+            return self.viewing.open(e["path"], self.result(e)[1], rep, fixed["changed"] if fixed else (), self.cleaned(e)[1], self.sharpened(e)[1], eve, bool(even and even["brightness_evened"]))
         except OSError as x:
             raise UserError(f"The volume could not be opened: {x}")
 
@@ -238,7 +254,7 @@ class App:
         p = self.pair(q)
         s = p["src"]
         return dict(shape=s.vol.shape, voxel_nm=s.vol.voxel_nm, tile=TILE, limits=s.limits, plain=s.to8.plain, contrast=s.contrast,
-                    src=s.info(), **{k: p[k].info() if p[k] else None for k in ("out", "rep", "den", "sha")})
+                    src=s.info(), **{k: p[k].info() if p[k] else None for k in ("out", "rep", "den", "sha", "eve")})
 
     def plane(self, q):
         """(pixels, voxels per pixel) of one part of one plane."""
@@ -315,6 +331,16 @@ class App:
             raise UserError("Reduce the noise of this volume first: sharpening works on the denoised volume.")
         return self.repair(body, "sharpen")
 
+    def even(self, body):
+        e = self.entry(body)
+        if not self.result(e)[1]:
+            raise UserError("Align this volume first.")
+        want = dict(curtains=body.get("curtains", "auto"), brightness=body.get("brightness", "keep"))
+        if want["curtains"] not in ("auto", "remove", "keep") or want["brightness"] not in ("even", "keep"):
+            raise UserError("That choice for curtains or brightness is not known.")
+        self.queue.add(body["id"], e["name"], e["path"], self.settings["output"], dict(self.settings["options"], **want), "even")
+        return self.state({})
+
     def cancel(self, body):
         self.queue.cancel(body.get("job"))
         return self.state({})
@@ -337,7 +363,7 @@ def _size(p):
 def make_handler(app, port):
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
     get = {"/api/state": app.state, "/api/volume": app.volume, "/api/browse": app.browse, "/api/planes": app.planes}
-    post = {"/api/open": app.open, "/api/align": app.align, "/api/repair": app.repair, "/api/denoise": app.denoise, "/api/sharpen": app.sharpen, "/api/cancel": app.cancel, "/api/reveal": app.reveal}
+    post = {"/api/open": app.open, "/api/align": app.align, "/api/repair": app.repair, "/api/denoise": app.denoise, "/api/sharpen": app.sharpen, "/api/even": app.even, "/api/cancel": app.cancel, "/api/reveal": app.reveal}
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"

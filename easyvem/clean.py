@@ -24,13 +24,15 @@ import torch
 
 from . import CLEANING as STAGING
 from . import __version__, denoise
-from .noise import APART, Noise, high, measure, tissue
+from .motion import LineMotion
+from .noise import APART, Noise, high, measure, resampled, tissue
 from .readers import read
 from .repair import KINDS, load
 
 HOLD = 25                           # every so many slices one is never shown as an answer, to judge with
 STEPS = 12000
 SHARP = 0.2                         # most that the finest detail may differ from pure noise (noise.tails)
+KNOWN = 0.03                        # how well the power of the noise is known; an error that is a smaller share of it cannot be told from none
 WIDE = 3                            # px, lines drawn to see what happens to faint detail: as fine as real detail gets
 BANDS = ((50, 12), (12, 8), (8, 6), (6, 5), (5, 4), (4, 3))          # px, periods of detail
 
@@ -63,6 +65,11 @@ class Memory:
                     while len(self.recent) > 16:
                         self.recent.pop(next(iter(self.recent)))
         return np.nan_to_num(a.astype(np.float32))
+
+    def part(self, z, box):
+        """A part of slice z as float32. Learning asks for small parts of large slices, many thousand times."""
+        a = self.kept.get(z)
+        return self(z)[box] if a is None else np.nan_to_num(a[box].astype(np.float32))
 
 
 def judge(net, src, zs, seed=1):
@@ -108,7 +115,9 @@ def judge(net, src, zs, seed=1):
         m = (f >= 1 / lo) & (f < 1 / hi)
         tissue_part = float(T[m].sum() / A[m].sum())         # of what the slices show at this size
         kept.append(dict(period_px=[hi, lo], kept=round(float(K[m].sum() / T[m].sum()), 3) if tissue_part > 0.6 else None))
-    return dict(noise_before=round(u * float(np.mean(had)) ** 0.5, 3), error_after=round(u * max(float(np.mean(err)), 0) ** 0.5, 3), detail_kept=kept, fine_noise_left=left)
+    e, was = float(np.mean(err)), float(np.mean(had))       # the error is what is left after the noise is taken off: a small difference of large numbers
+    return dict(noise_before=round(u * was ** 0.5, 3), error_after=round(u * e ** 0.5, 3) if e > KNOWN * was else None, error_below=round(u * (KNOWN * was) ** 0.5, 3),
+                detail_kept=kept, fine_noise_left=left)
 
 
 def lines(h, w, rng):
@@ -159,12 +168,26 @@ def faint(net, src, zs, seed=2):
 def network(folder, get, n, skip, device):
     """The network of a finished noise reduction, and the slices with their noise as it knew them (denoise.pt)."""
     ck = torch.load(os.path.join(folder, "denoise.pt"), map_location=device, weights_only=True)
-    noise = Noise(**{k: v.cpu().numpy() if v.ndim else float(v) for k, v in ck["noise"].items()})
+    noise = Noise(**{k: v.cpu().numpy() if v.ndim else float(v) for k, v in ck["noise"].items()})     # an older file has no kx, ky
     src = denoise.Source(get, n, noise, skip, device)
     src.unit, src.middle = float(ck["unit"]), float(ck["middle"])
     net = denoise.Net().to(device)
     net.load_state_dict(ck["weights"])
     return net.eval(), src
+
+
+def kept(r, h):
+    """What the alignment's resampling kept of the noise of every slice, along X and along Y (noise.resampled); None if the
+    result does not say how the slices were moved."""
+    try:
+        C = np.asarray(r["path"], float) - np.asarray(r["trend_path"], float)
+        motion = LineMotion(h, h / (C.shape[1] - 2))
+        if motion.size != C.shape[1]:
+            return None
+        s = motion.shifts(C, np.arange(0, h, 8))             # (slices, lines, x and y)
+    except (KeyError, ValueError, TypeError, IndexError):
+        return None
+    return np.stack([resampled(q[:1, 0]) for q in s]), np.stack([resampled(q[:, 1]) for q in s])
 
 
 class Cleaned:
@@ -231,7 +254,7 @@ def main(argv=None):
     log(f"{name}: {n} slices, on the {'GPU' if dev == 'cuda' else 'CPU'}")
     get = Memory(al, n, skip)
     get.load(progress)
-    noise = measure(get, n, skip, dev, progress)
+    noise = measure(get, n, skip, dev, progress, kept(r, al.shape[1]))
     log(f"noise: {np.median(noise.size):.2f} gray values in a typical slice, {np.percentile(noise.scale, 5):.2f} to {np.percentile(noise.scale, 95):.2f} times that in others")
     log(f"finest detail: tails {noise.tails:.2f} (0 for pure noise)")
     if noise.tails > SHARP:
@@ -244,10 +267,14 @@ def main(argv=None):
     net = denoise.train(src, a.steps, sorted(set(inside) - set(hold)), log=log, progress=progress)
     score = judge(net, src, hold[:: max(1, len(hold) // 24)])
     score["faint_lines"] = faint(net, src, hold[:: max(1, len(hold) // 8)])
-    log(f"noise {score['noise_before']:.2f} -> error {score['error_after']:.2f} gray values, on slices that were held back")
+    if score["error_after"] is None:
+        log(f"noise {score['noise_before']:.2f} -> error below {score['error_below']:.2f} gray values, on slices that were held back: too small against this noise to be measured")
+    else:
+        log(f"noise {score['noise_before']:.2f} -> error {score['error_after']:.2f} gray values, on slices that were held back")
     left = score["fine_noise_left"]
     log(f"noise finer than 3 px that is left: {100 * left['all']:.1f}%; by gray value {100 * min(q['left'] for q in left['by_gray']):.1f} to {100 * max(q['left'] for q in left['by_gray']):.1f}%")
-    log("detail kept: " + ", ".join(f"{k['period_px'][0]}-{k['period_px'][1]} px {100 * k['kept']:.0f}%" for k in score["detail_kept"] if k["kept"] is not None))
+    seen = [f"{k['period_px'][0]}-{k['period_px'][1]} px {100 * k['kept']:.0f}%" for k in score["detail_kept"] if k["kept"] is not None]
+    log("detail kept: " + ", ".join(seen) if seen else "detail kept: not measurable here, the noise outweighs the tissue at every size up to 50 px; see the lines below")
     for q in score["faint_lines"]:
         if q["three"] is not None:
             log(f"a line {WIDE} px wide, {q['strength']} times the noise, in tissue: {100 * q['three']:.0f}% kept if it is in three slices, {100 * q['alone']:.0f}% if in one only; "
@@ -263,7 +290,7 @@ def main(argv=None):
         files.append(f.replace("_aligned" + kind, "_denoised" + kind))
         log("writing " + files[-1])
         KINDS[kind](out, os.path.join(stem, files[-1]), al.voxel_nm, a.workers, progress)
-    torch.save(dict(weights=net.state_dict(), noise={k: torch.as_tensor(v) for k, v in dataclasses.asdict(noise).items()}, unit=src.unit, middle=src.middle),
+    torch.save(dict(weights=net.state_dict(), noise={k: torch.as_tensor(v) for k, v in dataclasses.asdict(noise).items() if v is not None}, unit=src.unit, middle=src.middle),
                os.path.join(stem, "denoise.pt"))            # numbers only: the network and the noise it was made for
     info = dict(easyvem=__version__, source=name, volumes=files, network="denoise.pt", steps=a.steps, **score)
     with open(os.path.join(stem, "denoise.json"), "w", encoding="utf-8") as fh:

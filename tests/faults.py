@@ -69,3 +69,24 @@ def error(motion, U, E, keep=6, width=10):
         left[z] = u[z] + np.stack([np.interp(at, y, e[z, :, c]) for c in (0, 1)], -1)
     left -= gaussian_filter1d(left, width, axis=0)
     return left[keep:-keep]
+
+
+def curtains(h, w, rng, amp):
+    """Stripes that begin somewhere, run down the frame and change slowly on the way, as an ion beam leaves them."""
+    s = np.zeros((h, w), np.float32)
+    x, y = np.arange(w)[None], np.arange(h)[:, None]
+    for _ in range(w // 6):
+        c, wide = rng.uniform(0, w), rng.choice([1.2, 2, 3, 5, 8, 14], p=[.25, .25, .2, .15, .1, .05])
+        y0 = rng.uniform(-h, h * 0.8) if rng.random() < 0.6 else -1e9
+        on = 1 / (1 + np.exp(-(y - y0) / rng.uniform(5, 40) * 4))
+        change = 1 + 0.4 * np.cumsum(rng.normal(0, 1, h)).astype(np.float32)[:, None] / np.sqrt(h)
+        lean = rng.normal(0, 0.3) * (y / h)                  # a stripe may lean by a fraction of a pixel
+        s += rng.standard_t(3) * amp * on * change * np.exp(-0.5 * ((x - c - lean) / wide) ** 2)
+    return s
+
+
+def clouds(n, h, w, rng, amp, size=90):
+    """Broad bright and dark areas that follow no tissue, as charging makes them; (n, h, w) with standard deviation ``amp``."""
+    from scipy.ndimage import gaussian_filter
+    c = gaussian_filter(rng.normal(0, 1, (n, h + 4 * size, w + 4 * size)).astype(np.float32), (2, size, size))[:, 2 * size:-2 * size, 2 * size:-2 * size]
+    return c * (amp / c.std())

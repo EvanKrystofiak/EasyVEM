@@ -148,5 +148,35 @@ class Clean(unittest.TestCase):
             np.testing.assert_array_equal(m(z), self.a[z])
 
 
+class Moved(unittest.TestCase):
+    def test_noise_of_slices_that_the_alignment_moved(self):
+        """Resampling keeps the noise up to about 0.33 cycles per pixel and cuts it steeply beyond, by an amount that depends
+        on the move. Fitted to the finest detail alone, the model then misjudges the noise of all coarser detail."""
+        n, h, w, rng = 10, 256, 256, np.random.default_rng(7)
+        z = list(range(n))
+        model = noise.Noise(np.array([40.0, 150.0]), np.array([4.0, 4.0]), np.ones(n), np.full(n, 0.5), np.zeros(n), np.zeros(n), np.zeros(n), np.zeros(n))
+        e = model.white(z, h, w, torch.Generator().manual_seed(5))[0].numpy()
+        move = rng.uniform(0.25, 0.75, (n, 2))                  # px in x and y, far from whole pixels
+        a = np.stack([render.resample(100 + 4 * e[k], np.tile(move[k], (h, 1)), fill=None) for k in z])
+        kept = np.stack([noise.resampled(m[0]) for m in move]), np.stack([noise.resampled(m[1]) for m in move])
+        self.assertLess(abs(kept[0][:, :20] - 1).max(), 0.06, "hardly anything is lost up to 0.3 cycles per pixel")
+        np.testing.assert_allclose(kept[0][:, -1], np.cos(np.pi * move[:, 0]) ** 2, atol=0.02, err_msg="and at the finest detail what a move by that much must lose")
+        f = np.fft.fftfreq(64)
+        mid = (np.abs(f)[:, None] < 0.3) & (np.abs(f)[None] < 0.3) & (np.hypot(f[:, None], f[None]) > 0.05)
+        t = a[:, 32:224, 32:224].reshape(n, 3, 64, 3, 64).transpose(0, 1, 3, 2, 4).reshape(n, 9, 64, 64)
+        P = (np.abs(np.fft.fft2(t - t.mean((2, 3), keepdims=True))) ** 2).mean(1) / 64 ** 2      # what the slices really hold
+        off = {}
+        for name, k in (("blind", None), ("told", kept)):
+            m = noise.measure(lambda q: a[q].astype(np.float32), n, (), DEV, kept=k)
+            S = m.spectrum(z, 64, 64) * np.array([float(m.sd(torch.tensor([100.0]), q)) ** 2 for q in z])[:, None, None]
+            off[name] = np.array([P[q][mid].mean() / S[q][mid].mean() for q in z])
+            if k is not None:
+                self.assertLess(np.abs(m.px - 0.5).mean(), 0.12)
+                self.assertLess(m.py.mean(), 0.12)
+        print("\nnoise of coarser detail, real / model: blind", off["blind"].round(2), "told", off["told"].round(2))
+        self.assertLess(np.abs(off["told"] - 1).max(), 0.08)
+        self.assertGreater(np.abs(off["blind"] - 1).mean(), 2 * np.abs(off["told"] - 1).mean(), "without the moves the model is off")
+
+
 if __name__ == "__main__":
     unittest.main()

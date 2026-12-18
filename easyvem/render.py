@@ -48,16 +48,22 @@ def resample(a, shift, fill=0.0):
 class Renderer:
     """Corrected slices. Value 0 means not imaged; real pixels of unsigned images are kept at 1 or more."""
 
-    def __init__(self, vol, motion, correction):
+    def __init__(self, vol, motion, correction, face=None, empty=()):
+        """``face``: where the cut face is in every slice (face.py); the rest of a frame is not part of the volume.
+        ``empty``: slices that are no part of it at all."""
         self.vol, self.lines = vol, np.arange(vol.shape[1])
-        self.motion, self.C = motion, correction
+        self.motion, self.C, self.face, self.empty = motion, correction, face, set(empty)
         self.shape, self.dtype = vol.shape, vol.dtype.newbyteorder("=")
 
     def slice(self, z):
+        if z in self.empty:
+            return np.zeros(self.shape[1:], self.dtype)
         a = np.asarray(self.vol.read(z))
         s = self.motion.shifts(self.C[z], self.lines)
         out = resample(a, s, fill=np.nan)
         gone = np.isnan(out)
+        if self.face is not None:
+            gone |= ~self.face.full(z, a.shape, (float(s[:, 0].mean()), float(s[:, 1].mean())))
         if self.dtype.kind in "ui":
             lo, hi = np.iinfo(self.dtype).min, np.iinfo(self.dtype).max
             out = np.clip(np.rint(np.where(gone, 0, out)), max(lo, 1) if self.dtype.kind == "u" else lo, hi)

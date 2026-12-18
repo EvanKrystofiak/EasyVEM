@@ -58,7 +58,7 @@
       s && { label: 'Y jitter between slices', value: change(s.source.frame_y, s.lines.frame_y), sub: judged, accent: true },
       s && { label: 'X jitter between slices', value: change(s.source.frame_x, s.lines.frame_x), sub: judged, accent: true },
       r && r.agreement && { label: 'Estimated error left', value: `${r.agreement.error_y.toFixed(2)} px in Y`, sub: `${r.agreement.error_x.toFixed(2)} px in X`, accent: true },
-      r && { label: 'Largest correction', value: `${r.largest.toFixed(1)} px`, sub: r.trend === 'remove' ? 'slow drift straightened' : 'slow drift kept' },
+      r && { label: 'Largest correction', value: `${r.largest.toFixed(1)} px`, sub: r.face && r.face.reference ? 'slow drift taken from what surrounds the face' : r.trend === 'remove' ? 'slow drift straightened' : 'slow drift kept' },
     ]), el('div', { class: 'btnRow' }, el('button', { class: 'primary bigAction', onclick: () => app.go('viewer') }, 'Open the viewer'),
       !r && el('button', { class: 'bigAction', onclick: () => app.go('align', d.id) }, 'Align this volume…')));
     const about = card('Source', null, kv([['File', d.path], ['Type', d.source], ['Pixels', d.dtype]]));
@@ -77,9 +77,10 @@
     const quiet = el('button', { class: dn ? 'small' : '', disabled: busy || !d.aligned, onclick: start('denoise') }, dn ? 'Reduce again' : 'Reduce noise');
     const noise = card('Noise', dn && quiet, el('p', { class: 'hint', style: 'margin-top:0' }, `A small network learns from this volume alone to tell tissue from noise, and writes a file of its own. ${fix || dn ? '' : 'Repair double slices first, if there are any. '}Takes about half an hour on a GPU. Measure gray values in the volume without noise reduction.`),
       !dn ? el('div', { class: 'btnRow' }, quiet) : [dn.old && check('warn', 'The volume it was made from has changed since. Reduce noise again to include that.'),
-        kv([['Noise before', `${dn.noise_before.toFixed(2)} gray values`], ['Error left', `${dn.error_after.toFixed(2)} gray values`], ['Made from', dn.source]]),
-        grid(['Size of detail', ...seen.map((k) => `${k.period_px[0]}–${k.period_px[1]} px`)], [el('tr', null, el('td', null, 'Kept'), seen.map((k) => el('td', null, pct(k.kept))))]),
-        el('p', { class: 'hint' }, 'Judged on slices that were held back from learning. Finer detail is too weak against the noise to be measured this way; the lines below test it.'),
+        kv([['Noise before', `${dn.noise_before.toFixed(2)} gray values`], ['Error left', dn.error_after === null || dn.error_after === undefined ? `below ${(dn.error_below || 0).toFixed(2)} gray values: too small against this noise to be measured` : `${dn.error_after.toFixed(2)} gray values`], ['Made from', dn.source]]),
+        seen.length ? grid(['Size of detail', ...seen.map((k) => `${k.period_px[0]}–${k.period_px[1]} px`)], [el('tr', null, el('td', null, 'Kept'), seen.map((k) => el('td', null, pct(k.kept))))]) : null,
+        el('p', { class: 'hint' }, seen.length ? 'Judged on slices that were held back from learning. Finer detail is too weak against the noise to be measured this way; the lines below test it.'
+          : 'Judged on slices that were held back from learning. In this volume the noise outweighs the tissue at every size up to 50 px, so how much detail is kept cannot be measured from the slices themselves; the lines below test it.'),
         dn.faint_lines && grid(['Test line, 3 px wide, kept', 'In three slices', 'In one slice only', 'Seen in the next slice', 'Without tissue around'],
           dn.faint_lines.map((q) => el('tr', null, el('td', null, q.strength === 1 ? 'As strong as the noise' : `${q.strength} times the noise`), [q.three, q.alone, q.ghost, q.empty].map((v) => el('td', null, v === null ? '–' : pct(v)))))),
         dn.faint_lines && el('p', { class: 'hint' }, 'Faint lines were drawn into real slices and looked for afterwards. Real detail spans several slices; what is in one slice only is treated partly as noise. In empty areas the network expects nothing and gives up faint detail sooner.')]);
@@ -91,6 +92,19 @@
           ['Thin membranes across it', `${sh.wide.before.toFixed(2)} → ${sh.wide.after.toFixed(2)} px wide`], ['Across the other direction', `${sh.narrow.before.toFixed(2)} → ${sh.narrow.after.toFixed(2)} px wide`],
           ['What is not tissue', `${sh.noise_before.toFixed(2)} → ${sh.noise_after.toFixed(2)} gray values`], ['Made from', sh.source]]),
         el('p', { class: 'hint' }, 'Widths are at half height, of the thinner quarter of the membranes. Undoing blur also strengthens what the noise reduction left behind; that is the last number. Blur that is the same in all directions cannot be measured from the volume and stays.')]);
+    const ev = d.even, want = { curtains: 'auto', brightness: d.even && d.even.brightness_evened ? 'even' : 'keep' }, g = (v) => (Math.abs(v) >= 100 ? Math.round(v) : v.toFixed(2));
+    const wish = (k, list, label) => { const s = E.segs(list, want[k], (x) => { want[k] = x; s.show(x); }, label); s.className = 'btnRow'; return s; };
+    const evenBtn = el('button', { class: ev ? 'small' : '', disabled: busy || !d.aligned, onclick: async () => { if (await app.act('even', { id: d.id, ...want })) app.go('align'); } }, ev ? 'Remove again' : 'Remove curtains and charging');
+    const choices = el('div', { class: 'evenChoices' },
+      el('div', { class: 'opt' }, el('div', null, 'Curtains'), wish('curtains', [['auto', 'Remove if found'], ['remove', 'Remove'], ['keep', 'Keep']], 'Curtains')),
+      el('div', { class: 'opt' }, el('div', null, 'Broad brightness'), wish('brightness', [['even', 'Even out'], ['keep', 'Keep']], 'Broad brightness')));
+    const flat = card('Curtains and charging', null, el('p', { class: 'hint', style: 'margin-top:0' }, 'Curtains are stripes that the ion beam leaves down the cut face. Charging, on frozen samples above all, lays broad bright and dark clouds over the face that follow no tissue. Both are taken out of the latest volume, into a file of its own. Curtains are told from tissue by how straight they are. Clouds cannot be told from tissue that is brighter here and darker there, so choose Even out only for a volume with charging. Takes about ten minutes on a GPU.'),
+      ev && [ev.old && check('warn', 'The volume it was made from has changed since, or a later one was made. Remove again to include that.'),
+        kv([['Curtains', ev.curtains_removed ? `${g(ev.curtains)} gray values removed; straight stripes were ${ev.striped.before.toFixed(1)} times as strong as leaning detail, now ${ev.striped.after.toFixed(1)}` : `left in: ${g(ev.curtains)} gray values against ${g(ev.detail)} of detail`],
+          ['Broad brightness', `${ev.brightness_evened ? 'evened out' : 'left as it is'}: ${g(ev.brightness)} gray values over more than ${Math.round(ev.broad_px)} px, ${(ev.brightness / ev.detail).toFixed(1)} times the detail`],
+          ['Made from', ev.source]]),
+        el('p', { class: 'hint' }, 'Brightness that changes over less than that distance is kept, so membranes and the edges of organelles stay. What is lost is how bright a large organelle is against its surroundings: measure gray values in a volume whose brightness was kept.')],
+      choices, el('div', { class: 'btnRow' }, evenBtn));
     const again = el('button', { class: fix ? 'small' : '', disabled: busy || !d.aligned, onclick: startRepair }, fix ? 'Repair again' : 'Repair double slices');
     const rows2 = ((fix && fix.slices) || []).map((s) => el('tr', null, el('td', null, el('button', { class: 'linkBtn zlink', title: 'Show in the viewer', onclick: () => app.show(s.slice) }, s.slice)), el('td', null, Math.abs(s.step_px).toFixed(1) + ' px'),
       el('td', null, Math.round(100 * Math.min(s.share, 1 - s.share)) + '%'), el('td', null, `${s.blur_left.before.toFixed(1)} → ${s.blur_left.after.toFixed(1)} px²`), el('td', null, Math.round(100 * s.from_neighbors) + '%')));
@@ -102,7 +116,7 @@
       card('Needs a look', null, el('div', { class: 'checkList' }, (r.flags || []).length ? r.flags.map((f) => check('warn', linked(app, f))) : check('ok', 'Nothing flagged'))),
       card('Accuracy', d.report && el('a', { href: '/report?id=' + d.id, target: '_blank', rel: 'noopener', class: 'small' }, 'Full report'), grid(['Slices apart', 'Correction', 'Y jitter', 'X jitter', 'Bands off > 1 px'], rows),
         el('p', { class: 'hint' }, 'Motion was found on one half of each slice and judged on the other half, which that fit never saw.'))),
-    double, noise, sharp, el('div', { class: 'twoCol' }, about, card('Files', el('button', { class: 'small', onclick: () => app.reveal() }, 'Open folder'),
+    double, noise, sharp, flat, el('div', { class: 'twoCol' }, about, card('Files', el('button', { class: 'small', onclick: () => app.reveal() }, 'Open folder'),
       el('p', { class: 'small dim', style: 'margin:0 0 8px;word-break:break-all' }, d.output), kv(d.outputs.map((f) => [f.name, F.bytes(f.bytes)])))));
     return page;
   };

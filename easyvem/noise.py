@@ -4,6 +4,12 @@ In FIB-SEM data with voxels this small, detail finer than about 3 pixels is nois
 there. From that the rest follows. Pixel noise is white; interpolation between pixels (in the export and in the alignment)
 weakens it at a frequency f by 1 - p sin^2(pi f), with one p along X and one along Y. Atlas 3D also mixes neighboring
 frames, so a slice shares noise with the next one, by an amount that changes from pair to pair.
+
+The alignment's own resampling is another matter: it keeps everything up to about 0.33 cycles per pixel and then cuts
+steeply, by an amount that depends on how far between two pixels a slice was moved. No p describes that. Fitted to the
+finest detail alone, the model misjudged the noise of an aligned cryo stack by 20 to 28% at 0.3 to 0.4 cycles per pixel, and
+noise of that size came through the noise reduction. Since the moves are known, that loss is computed (``resampled``), and
+with it the model fits the aligned slices as well as the source: within 6% at all frequencies.
 """
 from __future__ import annotations
 
@@ -21,6 +27,24 @@ def tissue(a):
     the noise of the slice itself, and sharp. A size of the noise that is read from it tells nothing about that noise."""
     return torch.nn.functional.avg_pool2d(a, 3, 1, 1, count_include_pad=False)
 T = 64                              # px; size of the pieces whose spectra are averaged
+KEPT = 33                           # frequencies from 0 to 0.5 cycles per px at which the loss by resampling is kept
+
+
+def resampled(frac):
+    """Share of the power that the alignment's resampling keeps at KEPT frequencies from 0 to 0.5 cycles per pixel, for
+    pixels that were read ``frac`` px past a pixel of the source (any number of them: their mean)."""
+    from .render import TAPS, _lanczos
+    w = _lanczos(np.asarray(frac, float).ravel() % 1)
+    k = np.arange(1 - TAPS // 2, TAPS // 2 + 1)
+    H = (w[:, :, None] * np.exp(-2j * np.pi * k[None, :, None] * np.linspace(0, 0.5, KEPT))).sum(1)
+    return (np.abs(H) ** 2).mean(0)
+
+
+def _at(kept, f):
+    """``kept`` (..., KEPT) at the frequencies ``f`` (m,): (..., m)."""
+    t = np.abs(f) * (2 * (KEPT - 1))
+    i = np.minimum(t.astype(int), KEPT - 2)
+    return kept[..., i] * (1 - (t - i)) + kept[..., i + 1] * (t - i)
 
 
 def high(device="cpu", r=8):
@@ -34,12 +58,17 @@ def high(device="cpu", r=8):
     return torch.as_tensor(k, dtype=torch.float32, device=device)[None, None]
 
 
-def shape(px, py, h, w=None):
-    """Power spectrum (h, w) of the noise, for numbers or arrays (n,) of p; mean 1."""
+def shape(px, py, h, w=None, kx=None, ky=None):
+    """Power spectrum (h, w) of the noise, for numbers or arrays (n,) of p; mean 1.
+    ``kx``, ``ky``: what a resampling kept along X and Y (``resampled``), (KEPT,) or (n, KEPT)."""
     w = h if w is None else w
     sx, sy = np.sin(np.pi * np.fft.fftfreq(w)) ** 2, np.sin(np.pi * np.fft.fftfreq(h)) ** 2
     px, py = np.asarray(px, float)[..., None, None], np.asarray(py, float)[..., None, None]
-    return (1 - px * sx) * (1 - py * sy[:, None]) / ((1 - px / 2) * (1 - py / 2))
+    out = (1 - px * sx) * (1 - py * sy[:, None]) / ((1 - px / 2) * (1 - py / 2))
+    if kx is not None:
+        out = out * _at(np.asarray(kx, float), np.fft.fftfreq(w))[..., None, :] * _at(np.asarray(ky, float), np.fft.fftfreq(h))[..., :, None]
+        out = out / out.mean((-2, -1), keepdims=True)
+    return out
 
 
 @dataclass
@@ -53,6 +82,12 @@ class Noise:
     dx: np.ndarray                  # ... which shows it moved by (dx, dy) px
     dy: np.ndarray
     tails: float = 0.0              # of the finest detail: 0 for pure noise, more where rare strong values (edges) are in it
+    kx: np.ndarray = None           # every slice: what the alignment's resampling kept of the noise along X and Y, (n, KEPT) ...
+    ky: np.ndarray = None           # ... or None for slices that were not resampled
+
+    def spectrum(self, zs, h, w):
+        """Power spectrum of the noise of slices ``zs``, (len(zs), h, w), each with mean 1."""
+        return shape(self.px[zs], self.py[zs], h, w, None if self.kx is None else self.kx[zs], None if self.ky is None else self.ky[zs])
 
     def sd(self, smooth, z):
         """Size of the noise in slice z where the tissue has the gray values ``smooth`` (tensor, from ``tissue``)."""
@@ -64,7 +99,7 @@ class Noise:
     def white(self, zs, h, w, gen, n=1, device="cpu"):
         """New noise of size 1, (n, len(zs), h, w), like that of the consecutive slices ``zs``. It wraps around at the edges."""
         E = torch.fft.fft2(torch.randn((n, len(zs) + 1, h, w), device=device, generator=gen))
-        S = torch.as_tensor(np.sqrt(shape(self.px[zs], self.py[zs], h, w)), dtype=torch.float32, device=device)
+        S = torch.as_tensor(np.sqrt(self.spectrum(zs, h, w)), dtype=torch.float32, device=device)
         fx, fy = torch.fft.fftfreq(w, device=device), torch.fft.fftfreq(h, device=device)[:, None]
         out, a0, common = [], 1.0, None
         for i, z in enumerate(zs):                       # n[i] = a e[i] + b (what is new in n[i - 1], moved)
@@ -90,8 +125,9 @@ def _moved(C, W, f):
     return float(r.max()), float(d[i % len(d)]), float(d[i // len(d)])
 
 
-def measure(get, n, skip=(), device="cpu", progress=lambda *a: None):
-    """``get(z)``: slice as float32, 0 where not imaged. ``skip``: slices without data of their own."""
+def measure(get, n, skip=(), device="cpu", progress=lambda *a: None, kept=None):
+    """``get(z)``: slice as float32, 0 where not imaged. ``skip``: slices without data of their own.
+    ``kept``: what the alignment's resampling kept of the noise of every slice along X and along Y, two arrays (n, KEPT)."""
     use = [z for z in range(n) if z not in skip]
     hp = high(device)
     r = hp.shape[-1] // 2
@@ -127,10 +163,11 @@ def measure(get, n, skip=(), device="cpu", progress=lambda *a: None):
         here = (t > 0).all(-1).all(-1)
         F = torch.fft.fft2((t - t.mean((1, 2), keepdim=True)) * win)
         P = (torch.abs(F[here]) ** 2).mean(0)
-        A = (P[f > FINE] / S).mean(1)                        # likelihood of every pair of p, with the best size
-        j = int(((A[:, None] * S).log() + P[f > FINE] / (A[:, None] * S)).sum(1).argmin())
+        Sz = S if kept is None else S * torch.as_tensor(shape(0, 0, T, T, kept[0][z], kept[1][z])[sel], dtype=torch.float32, device=device)
+        A = (P[f > FINE] / Sz).mean(1)                       # likelihood of every pair of p, with the best size
+        j = int(((A[:, None] * Sz).log() + P[f > FINE] / (A[:, None] * Sz)).sum(1).argmin())
         py[z], px[z] = ps[j // len(ps)], ps[j % len(ps)]
-        part[z] = (shape(px[z], py[z], T) * H).mean()
+        part[z] = (shape(px[z], py[z], T, T, *((None, None) if kept is None else (kept[0][z], kept[1][z]))) * H).mean()
         if before is not None and before[0] == z - 1:
             both = here & before[2]
             U, V = before[1][both], F[both]
@@ -150,6 +187,8 @@ def measure(get, n, skip=(), device="cpu", progress=lambda *a: None):
     scale = np.ones(n)
     scale[use] = np.sqrt(v)
     out = Noise((np.flatnonzero(good) + 0.5) * top / B, np.sqrt(np.maximum(curve[good], 1e-6)), scale, px, py, share, dx, dy)
+    if kept is not None:
+        out.kx, out.ky = np.asarray(kept[0], float), np.asarray(kept[1], float)
     # Noise is spread like a bell curve. Edges in the finest detail show as rare strong values: excess kurtosis.
     tails = []
     for i in range(APART, len(use) - APART, max(1, len(use) // 24)):
